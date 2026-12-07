@@ -10,12 +10,13 @@ android {
         applicationId = "ch.plum.outlast"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.1.1"
         ndk { abiFilters += "arm64-v8a" }
     }
 
     buildFeatures { buildConfig = true }
+    androidResources { noCompress += "bin" }
     packaging { jniLibs { useLegacyPackaging = true } }
 
     val ks = System.getenv("OL_KEYSTORE")
@@ -25,6 +26,9 @@ android {
             storePassword = System.getenv("OL_KEYSTORE_PASSWORD")
             keyAlias = System.getenv("OL_KEY_ALIAS")
             keyPassword = System.getenv("OL_KEY_PASSWORD")
+            enableV2Signing = true
+            enableV3Signing = true
+            enableV4Signing = false
         }
     }
 

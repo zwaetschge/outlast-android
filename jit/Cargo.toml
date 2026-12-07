@@ -7,7 +7,11 @@ description = "Clean-room on-device x86-64 -> ARM64/x86-64 Cranelift Lazy JIT fo
 
 [lib]
 name = "oljit"
-crate-type = ["staticlib"]
+crate-type = ["staticlib", "rlib"]
+
+[[bin]]
+name = "ol-aot"
+path = "src/bin/ol_aot.rs"
 
 [dependencies]
 iced-x86 = { version = "1.22", default-features = false, features = ["std", "decoder", "instr_info", "intel"] }

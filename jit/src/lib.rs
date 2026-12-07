@@ -1,6 +1,7 @@
 //! Clean-room `libmewjit.a` entrypoint: on-device x86-64 -> ARM64/x86-64 Cranelift JIT
 //! for Win64 PE images (zero copyrighted game bytes).
 
+pub mod aot;
 pub mod arena;
 pub mod cache;
 pub mod cpu;
@@ -19,6 +20,8 @@ use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
 
 static LOG_HOOK: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
+static AOT_OPEN_HOOK: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
+static AOT_CLOSE_HOOK: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
 static CODE_LO: AtomicU64 = AtomicU64::new(0);
 static CODE_HI: AtomicU64 = AtomicU64::new(0);
 
@@ -50,6 +53,7 @@ struct JitEngine {
     cache: RwLock<Option<DiskCache>>,
     compiled_count: AtomicU64,
     cache_loaded_count: AtomicU64,
+    aot_loaded_count: AtomicU64,
 }
 
 impl JitEngine {
@@ -63,6 +67,7 @@ impl JitEngine {
             cache: RwLock::new(None),
             compiled_count: AtomicU64::new(0),
             cache_loaded_count: AtomicU64::new(0),
+            aot_loaded_count: AtomicU64::new(0),
         }
     }
 
@@ -172,6 +177,19 @@ pub unsafe extern "C" fn w64_jit_set_log_hook(log_fn: *mut c_void) {
     LOG_HOOK.store(log_fn, Ordering::Release);
 }
 
+/// Register optional platform hooks to open/close an APK-embedded AOT bundle (`assets/aot/<name>`).
+/// `open_fn(name, &ptr, &len)` returns an opaque non-null handle on success; `close_fn(handle)` releases it.
+#[no_mangle]
+pub unsafe extern "C" fn ol_jit_set_aot_asset_hooks(open_fn: *mut c_void, close_fn: *mut c_void) {
+    AOT_OPEN_HOOK.store(open_fn, Ordering::Release);
+    AOT_CLOSE_HOOK.store(close_fn, Ordering::Release);
+}
+
+#[no_mangle]
+pub extern "C" fn ol_jit_aot_count() -> u64 {
+    engine().aot_loaded_count.load(Ordering::Relaxed)
+}
+
 /// Returns 1 if `target` lies within the same `.pdata` RUNTIME_FUNCTION range as `func_va`.
 #[no_mangle]
 pub extern "C" fn w64_jit_in_same_func(func_va: u64, target: u64) -> i32 {
@@ -249,6 +267,55 @@ pub unsafe extern "C" fn ol_jit_init_elf(
         ""
     };
     let skips = eng.skip_vas.read().unwrap();
+    let mut aot_loaded = 0usize;
+    let aot_fname = cache::cache_filename(cache::host_arch_name(), &pe_sha16);
+
+    // 1. Optional Self-Build AOT bundle embedded in APK assets (`assets/aot/<aot_fname>`).
+    let open_h = AOT_OPEN_HOOK.load(Ordering::Acquire);
+    let close_h = AOT_CLOSE_HOOK.load(Ordering::Acquire);
+    if !open_h.is_null() {
+        if let Ok(cs) = std::ffi::CString::new(aot_fname.as_str()) {
+            let open_fn: extern "C" fn(*const c_char, *mut *const u8, *mut usize) -> *mut c_void =
+                core::mem::transmute(open_h);
+            let mut ptr: *const u8 = core::ptr::null();
+            let mut len: usize = 0;
+            let handle = open_fn(cs.as_ptr(), &mut ptr, &mut len);
+            if !handle.is_null() {
+                if !ptr.is_null() && len >= 24 {
+                    let slice = core::slice::from_raw_parts(ptr, len);
+                    aot_loaded = cache::load_aot_bytes(
+                        slice,
+                        hash_len as u64,
+                        &eng.arena,
+                        &eng.nt_table,
+                        &skips,
+                    );
+                }
+                if !close_h.is_null() {
+                    let close_fn: extern "C" fn(*mut c_void) = core::mem::transmute(close_h);
+                    close_fn(handle);
+                }
+            }
+        }
+    }
+
+    // 2. Optional explicit AOT file via env (`OL_AOT_FILE`, for host or sidecar testing).
+    if aot_loaded == 0 {
+        if let Ok(aot_path) = std::env::var("OL_AOT_FILE") {
+            if let Ok(bytes) = std::fs::read(&aot_path) {
+                aot_loaded = cache::load_aot_bytes(
+                    &bytes,
+                    hash_len as u64,
+                    &eng.arena,
+                    &eng.nt_table,
+                    &skips,
+                );
+            }
+        }
+    }
+
+    // 3. Persistent on-device cache for Lazy-JIT functions (also serves as fallback for any
+    //    unharvested functions not present in the AOT bundle).
     let (dc, loaded) = DiskCache::open_and_load(
         cache_dir_str,
         &pe_sha16,
@@ -258,16 +325,18 @@ pub unsafe extern "C" fn ol_jit_init_elf(
         &skips,
     );
     drop(skips);
+    eng.aot_loaded_count.store(aot_loaded as u64, Ordering::Relaxed);
     eng.cache_loaded_count.store(loaded as u64, Ordering::Relaxed);
     *eng.cache.write().unwrap() = dc;
 
     jit_log(&format!(
-        "[jit] init elf base=0x{:x} size=0x{:x} code=0x{:x}..0x{:x} funcs={} cached={} sha16={}",
+        "[jit] init elf base=0x{:x} size=0x{:x} code=0x{:x}..0x{:x} funcs={} aot={} cached={} sha16={}",
         pe.base,
         pe.size,
         pe.code_lo,
         pe.code_hi,
         pe.pdata.len(),
+        aot_loaded,
         loaded,
         pe_sha16
     ));

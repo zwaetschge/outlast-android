@@ -707,10 +707,15 @@ int ol_load_elf(const char *elf_path)
         ol_log("[jit] ol_jit_init_elf failed (%d)", rc);
         return -1;
     }
-    uint64_t comp = 0, cached = 0;
+    uint64_t comp = 0, cached = 0, aot = ol_jit_aot_count();
     w64_jit_stats(&comp, &cached);
-    ol_log("[jit] Outlast Lazy JIT ready (%llu cached functions from %s)",
-           (unsigned long long)cached, cdir);
+    if (aot > 0) {
+        ol_log("[jit] Outlast AOT+Lazy ready (%llu AOT precompiled + %llu cached functions from %s)",
+               (unsigned long long)aot, (unsigned long long)cached, cdir);
+    } else {
+        ol_log("[jit] Outlast Lazy JIT ready (%llu cached functions from %s)",
+               (unsigned long long)cached, cdir);
+    }
     return 0;
 }
 

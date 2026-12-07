@@ -11,6 +11,8 @@
 #endif
 #include "ol.h"
 #include <SDL.h>
+#include <android/asset_manager.h>
+#include <android/asset_manager_jni.h>
 #include <android/log.h>
 #include <jni.h>
 #include <pthread.h>
@@ -24,6 +26,48 @@ extern int ol_gles_mode;
 extern int ol_glcheck;
 extern volatile int32_t ol_touch_dx;
 extern volatile int32_t ol_touch_dy;
+
+static jobject g_asset_mgr_ref = NULL;
+static AAssetManager *g_asset_mgr = NULL;
+
+static void *android_aot_open(const char *filename, const uint8_t **out_ptr, size_t *out_len)
+{
+    if (!g_asset_mgr || !filename || !out_ptr || !out_len) return NULL;
+    char rel[512];
+    snprintf(rel, sizeof rel, "aot/%s", filename);
+    AAsset *asset = AAssetManager_open(g_asset_mgr, rel, AASSET_MODE_BUFFER);
+    if (!asset) return NULL;
+    const void *buf = AAsset_getBuffer(asset);
+    off_t len = AAsset_getLength(asset);
+    if (!buf || len <= 0) {
+        AAsset_close(asset);
+        return NULL;
+    }
+    *out_ptr = (const uint8_t *)buf;
+    *out_len = (size_t)len;
+    __android_log_print(ANDROID_LOG_INFO, "outlast", "loaded APK AOT bundle %s (%zu bytes)", rel, (size_t)len);
+    return (void *)asset;
+}
+
+static void android_aot_close(void *handle)
+{
+    if (handle) AAsset_close((AAsset *)handle);
+}
+
+JNIEXPORT void JNICALL
+Java_ch_plum_outlast_OutlastActivity_nativeSetAssetManager(JNIEnv *env, jclass cls, jobject asset_mgr)
+{
+    (void)cls;
+    if (g_asset_mgr_ref) {
+        (*env)->DeleteGlobalRef(env, g_asset_mgr_ref);
+        g_asset_mgr_ref = NULL;
+        g_asset_mgr = NULL;
+    }
+    if (asset_mgr) {
+        g_asset_mgr_ref = (*env)->NewGlobalRef(env, asset_mgr);
+        g_asset_mgr = AAssetManager_fromJava(env, g_asset_mgr_ref);
+    }
+}
 
 JNIEXPORT void JNICALL
 Java_ch_plum_outlast_OutlastActivity_nativeInjectKey(JNIEnv *env, jclass cls, jint scancode, jboolean down)
@@ -145,6 +189,9 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
 
     ol_log("[android] game=%s user=%s", ol_gamedir, ol_userdir);
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+
+    ol_jit_set_aot_asset_hooks((void *)(uintptr_t)android_aot_open,
+                               (void *)(uintptr_t)android_aot_close);
 
     ol_register_libc();
     ol_register_media();

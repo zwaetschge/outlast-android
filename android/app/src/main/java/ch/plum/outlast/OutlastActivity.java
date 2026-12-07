@@ -38,6 +38,7 @@ public class OutlastActivity extends SDLActivity {
     private static final int SC_LCTRL = 224;
     private static final int SC_ESC = 41;
 
+    static native void nativeSetAssetManager(android.content.res.AssetManager mgr);
     static native void nativeInjectKey(int scancode, boolean down);
     static native void nativeInjectMouseRel(int dx, int dy);
     static native void nativeInjectMouseButton(int button, boolean down);
@@ -88,6 +89,7 @@ public class OutlastActivity extends SDLActivity {
 
         super.onCreate(savedInstanceState);
 
+        nativeSetAssetManager(getAssets());
         nativeSetenv("OL_WIDTH", String.valueOf(renderW));
         nativeSetenv("OL_HEIGHT", String.valueOf(renderH));
         if (mSurface != null) {

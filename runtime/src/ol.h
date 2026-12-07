@@ -196,6 +196,8 @@ extern int32_t ol_jit_init_elf(uint64_t image_base, const uint8_t *image_bytes, 
                                uint64_t code_lo, uint64_t code_hi,
                                const uint64_t *func_ranges_lo_hi, size_t func_range_count,
                                const char *cache_dir);
+extern void    ol_jit_set_aot_asset_hooks(void *open_fn, void *close_fn);
+extern uint64_t ol_jit_aot_count(void);
 extern int32_t w64_jit_call(SeCpu *c, uint64_t target);
 extern void    w64_jit_stats(uint64_t *compiled_out, uint64_t *cached_out);
 
