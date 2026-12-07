@@ -14,6 +14,13 @@
     <string name="section_options">Options</string>
     <string name="opt_skip_movies">Skip intro movies (-nostartupmovies)</string>
     <string name="opt_touch_controls">Show on-screen touch controls</string>
+    <string name="section_diagnostics">Diagnostics</string>
+    <string name="btn_copy_log">Copy Log</string>
+    <string name="btn_export_log">Export Log (GitHub)</string>
+    <string name="log_copied">Log copied to clipboard (%1$d KB).</string>
+    <string name="log_exported">Log exported for GitHub (%1$d KB).</string>
+    <string name="log_export_failed">Log export failed: %1$s</string>
+    <string name="log_empty">No runtime log found yet (header &amp; logcat included).</string>
     <string name="hint_path">Game data folder: %1$s</string>
     <string name="hint_controls">Supports USB/Bluetooth/built-in gamepads natively via SDL2 GameController, plus optional touch controls.</string>
 

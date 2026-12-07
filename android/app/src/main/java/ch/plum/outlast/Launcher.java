@@ -1,11 +1,20 @@
 package ch.plum.outlast;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.net.Uri;
+import android.opengl.EGL14;
+import android.opengl.EGLConfig;
+import android.opengl.EGLContext;
+import android.opengl.EGLDisplay;
+import android.opengl.EGLSurface;
+import android.opengl.GLES20;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -20,12 +29,22 @@ import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.io.RandomAccessFile;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
 
-/** Launcher screen: game data import, resolution & control presets, and launch. */
+/** Launcher screen: game data import, resolution & control presets, diagnostics, and launch. */
 public class Launcher extends Activity {
     private static final int PICK_FOLDER = 1;
+    private static final int EXPORT_LOG = 2;
 
     static final String PREFS = "outlast";
     static final String PREF_RES_MODE = "res_mode";           // 0 = 1280x720, 1 = 1600x900, 2 = 1920x1080
@@ -37,6 +56,7 @@ public class Launcher extends Activity {
     private Button playBtn, importBtn;
     private GameImporter importer;
     private final Handler ui = new Handler(Looper.getMainLooper());
+    private volatile String cachedGpuInfo;
 
     static File importDir(Activity a) { return new File(a.getExternalFilesDir(null), "game"); }
     static File obbDir(Activity a)    { return a.getObbDir(); }
@@ -143,6 +163,20 @@ public class Launcher extends Activity {
         touchCb.setOnCheckedChangeListener((v, ch) -> prefs.edit().putBoolean(PREF_TOUCH_OVERLAY, ch).apply());
         col.addView(touchCb);
 
+        // --- Diagnostics ---
+        col.addView(sectionHeader(R.string.section_diagnostics));
+        LinearLayout diagRow = new LinearLayout(this);
+        diagRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button copyLogBtn = new Button(this);
+        copyLogBtn.setText(R.string.btn_copy_log);
+        copyLogBtn.setOnClickListener(v -> onCopyLogClick());
+        Button exportLogBtn = new Button(this);
+        exportLogBtn.setText(R.string.btn_export_log);
+        exportLogBtn.setOnClickListener(v -> onExportLogClick());
+        diagRow.addView(copyLogBtn);
+        diagRow.addView(exportLogBtn);
+        col.addView(diagRow);
+
         TextView pathHint = new TextView(this);
         pathHint.setText(getString(R.string.hint_path, importDir(this).getAbsolutePath()));
         pathHint.setTextColor(Color.rgb(130, 155, 136));
@@ -197,10 +231,256 @@ public class Launcher extends Activity {
         startActivityForResult(i, PICK_FOLDER);
     }
 
+    private void onCopyLogClick() {
+        new Thread(() -> {
+            String text = buildDiagnosticLog(false);
+            int kb = Math.max(1, (text.getBytes(StandardCharsets.UTF_8).length + 1023) / 1024);
+            ui.post(() -> {
+                ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("Outlast Diagnostic Log", text));
+                }
+                String msg = getString(R.string.log_copied, kb);
+                status.setText(msg);
+                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+            });
+        }, "outlast-copy-log").start();
+    }
+
+    private void onExportLogClick() {
+        String ts = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("text/plain");
+        i.putExtra(Intent.EXTRA_TITLE, "outlast-log-" + ts + ".txt");
+        startActivityForResult(i, EXPORT_LOG);
+    }
+
+    private void exportLogToUri(Uri uri) {
+        new Thread(() -> {
+            try {
+                String text = buildDiagnosticLog(true);
+                byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+                try (OutputStream os = getContentResolver().openOutputStream(uri, "wt")) {
+                    if (os == null) throw new java.io.IOException("openOutputStream returned null");
+                    os.write(bytes);
+                    os.flush();
+                }
+                int kb = Math.max(1, (bytes.length + 1023) / 1024);
+                ui.post(() -> {
+                    String msg = getString(R.string.log_exported, kb);
+                    status.setText(msg);
+                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+                });
+            } catch (Exception e) {
+                String err = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                ui.post(() -> {
+                    String msg = getString(R.string.log_export_failed, err);
+                    status.setText(msg);
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+                });
+            }
+        }, "outlast-export-log").start();
+    }
+
+    private boolean hasBundledAot() {
+        try {
+            String[] list = getAssets().list("aot");
+            if (list != null) {
+                for (String name : list) {
+                    if (name.endsWith(".bin")) return true;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
+    private String probeGpuInfo() {
+        if (cachedGpuInfo != null) return cachedGpuInfo;
+        String info = null;
+        EGLDisplay dpy = EGL14.EGL_NO_DISPLAY;
+        EGLContext ctx = EGL14.EGL_NO_CONTEXT;
+        EGLSurface surf = EGL14.EGL_NO_SURFACE;
+        try {
+            dpy = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
+            int[] ver = new int[2];
+            if (dpy != EGL14.EGL_NO_DISPLAY && EGL14.eglInitialize(dpy, ver, 0, ver, 1)) {
+                int[] cfgAttr = {
+                        EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                        EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
+                        EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8,
+                        EGL14.EGL_NONE
+                };
+                EGLConfig[] cfgs = new EGLConfig[1];
+                int[] n = new int[1];
+                if (EGL14.eglChooseConfig(dpy, cfgAttr, 0, cfgs, 0, 1, n, 0) && n[0] > 0) {
+                    int[] ctxAttr = { EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE };
+                    ctx = EGL14.eglCreateContext(dpy, cfgs[0], EGL14.EGL_NO_CONTEXT, ctxAttr, 0);
+                    if (ctx == EGL14.EGL_NO_CONTEXT) {
+                        int[] ctx2 = { EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE };
+                        ctx = EGL14.eglCreateContext(dpy, cfgs[0], EGL14.EGL_NO_CONTEXT, ctx2, 0);
+                    }
+                    int[] surfAttr = { EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE };
+                    surf = EGL14.eglCreatePbufferSurface(dpy, cfgs[0], surfAttr, 0);
+                    if (ctx != EGL14.EGL_NO_CONTEXT && surf != EGL14.EGL_NO_SURFACE
+                            && EGL14.eglMakeCurrent(dpy, surf, surf, ctx)) {
+                        String renderer = GLES20.glGetString(GLES20.GL_RENDERER);
+                        String version = GLES20.glGetString(GLES20.GL_VERSION);
+                        if (renderer != null && !renderer.isEmpty()) {
+                            info = renderer + (version != null && !version.isEmpty() ? " (" + version + ")" : "");
+                        }
+                        EGL14.eglMakeCurrent(dpy, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (dpy != EGL14.EGL_NO_DISPLAY) {
+                if (surf != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(dpy, surf);
+                if (ctx != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(dpy, ctx);
+                EGL14.eglTerminate(dpy);
+            }
+        }
+        if (info == null) info = "OpenGL ES 3.2 (unknown renderer)";
+        cachedGpuInfo = info;
+        return info;
+    }
+
+    private String buildDiagnosticLog(boolean fullForExport) {
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        int resMode = prefs.getInt(PREF_RES_MODE, 0);
+        String resStr = resMode == 2 ? "1920x1080 (High)"
+                : resMode == 1 ? "1600x900 (Standard)"
+                : "1280x720 (Performance)";
+        boolean skipMovies = prefs.getBoolean(PREF_SKIP_MOVIES, false);
+        boolean touchOverlay = prefs.getBoolean(PREF_TOUCH_OVERLAY, true);
+
+        File udir = userDir(this);
+        File cacheDir = new File(udir, "jit_cache");
+        long cacheBytes = 0;
+        int cacheFiles = 0;
+        File[] cfs = cacheDir.listFiles();
+        if (cfs != null) {
+            for (File f : cfs) {
+                if (f.isFile()) {
+                    cacheFiles++;
+                    cacheBytes += f.length();
+                }
+            }
+        }
+        String modeStr = hasBundledAot() ? "AOT+Lazy" : "Lazy-JIT";
+        String abis = Build.SUPPORTED_ABIS != null ? String.join(",", Build.SUPPORTED_ABIS) : "unknown";
+        boolean ready = GameImporter.installed(gameDir(this));
+
+        StringBuilder sb = new StringBuilder(65536);
+        sb.append("=== Outlast Android Diagnostics ===\n");
+        sb.append(String.format(Locale.US, "APK: v%s (code %d, mode=%s, cache=oljit-v1)\n",
+                BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE, modeStr));
+        sb.append(String.format(Locale.US, "Device: %s %s (%s/%s) | Android %s (API %d) | ABIs: %s\n",
+                Build.MANUFACTURER, Build.MODEL, Build.HARDWARE, Build.BOARD,
+                Build.VERSION.RELEASE, Build.VERSION.SDK_INT, abis));
+        sb.append("GPU: ").append(probeGpuInfo()).append('\n');
+        sb.append(String.format(Locale.US, "Settings: resolution=%s, skipMovies=%s, touchOverlay=%s, gameData=%s\n",
+                resStr, skipMovies ? "on" : "off", touchOverlay ? "on" : "off", ready ? "ready" : "missing"));
+        sb.append(String.format(Locale.US, "JIT Cache: %d file(s), %.1f MB\n\n",
+                cacheFiles, cacheBytes / (1024.0 * 1024.0)));
+
+        File runtimeLog = new File(udir, "runtime.log");
+        sb.append("=== runtime.log ===\n");
+        if (runtimeLog.isFile() && runtimeLog.length() > 0) {
+            long maxBytes = fullForExport ? (4L * 1024L * 1024L) : (256L * 1024L);
+            String raw = readTailUtf8(runtimeLog, maxBytes);
+            sb.append(filterTeardownSpam(raw));
+            if (sb.charAt(sb.length() - 1) != '\n') sb.append('\n');
+        } else {
+            sb.append(getString(R.string.log_empty)).append('\n');
+        }
+
+        sb.append("\n=== logcat (recent) ===\n");
+        sb.append(readLogcatExcerpt(fullForExport ? 200 : 80));
+        return sb.toString();
+    }
+
+    private static String readTailUtf8(File file, long maxBytes) {
+        try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
+            long len = raf.length();
+            long start = Math.max(0L, len - maxBytes);
+            int toRead = (int) (len - start);
+            byte[] buf = new byte[toRead];
+            raf.seek(start);
+            raf.readFully(buf);
+            String s = new String(buf, StandardCharsets.UTF_8);
+            if (start > 0) {
+                int nl = s.indexOf('\n');
+                if (nl >= 0 && nl + 1 < s.length()) s = s.substring(nl + 1);
+                return "[... truncated first " + (start / 1024) + " KB ...]\n" + s;
+            }
+            return s;
+        } catch (Exception e) {
+            return "[error reading runtime.log: " + e.getMessage() + "]\n";
+        }
+    }
+
+    private static String filterTeardownSpam(String raw) {
+        String[] lines = raw.split("\n", -1);
+        StringBuilder out = new StringBuilder(raw.length());
+        String prev = null;
+        int repeat = 0;
+        for (String line : lines) {
+            boolean teardownNoise = line.contains("VirtualFree")
+                    || line.contains("DeleteCriticalSection")
+                    || line.contains("munmap")
+                    || line.contains("pthread_mutex_destroy");
+            if (teardownNoise && line.equals(prev)) {
+                repeat++;
+                continue;
+            }
+            if (repeat > 0) {
+                out.append("[... collapsed ").append(repeat).append(" repeated teardown line(s) ...]\n");
+                repeat = 0;
+            }
+            out.append(line).append('\n');
+            prev = line;
+        }
+        if (repeat > 0) {
+            out.append("[... collapsed ").append(repeat).append(" repeated teardown line(s) ...]\n");
+        }
+        return out.toString();
+    }
+
+    private static String readLogcatExcerpt(int maxLines) {
+        Process p = null;
+        try {
+            p = new ProcessBuilder(
+                    "logcat", "-d", "-v", "time", "-t", String.valueOf(maxLines),
+                    "outlast:V", "Outlast:V", "SDL:V", "SDL/APP:V", "AndroidRuntime:E", "libc:F", "DEBUG:V", "*:S"
+            ).redirectErrorStream(true).start();
+            StringBuilder out = new StringBuilder(8192);
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                int count = 0;
+                while ((line = br.readLine()) != null && count < maxLines + 20) {
+                    out.append(line).append('\n');
+                    count++;
+                }
+            }
+            p.waitFor();
+            return out.length() > 0 ? out.toString() : "(no matching logcat lines)\n";
+        } catch (Exception e) {
+            return "(logcat unavailable: " + e.getMessage() + ")\n";
+        } finally {
+            if (p != null) p.destroy();
+        }
+    }
+
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
-        if (req == PICK_FOLDER && res == RESULT_OK && data != null && data.getData() != null) {
+        if (res != RESULT_OK || data == null || data.getData() == null) return;
+        if (req == PICK_FOLDER) {
             startImport(data.getData());
+        } else if (req == EXPORT_LOG) {
+            exportLogToUri(data.getData());
         }
     }
 

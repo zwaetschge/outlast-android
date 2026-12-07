@@ -14,6 +14,13 @@
     <string name="section_options">Optionen</string>
     <string name="opt_skip_movies">Intro-Videos überspringen (-nostartupmovies)</string>
     <string name="opt_touch_controls">Touch-Steuerung auf dem Bildschirm anzeigen</string>
+    <string name="section_diagnostics">Diagnose</string>
+    <string name="btn_copy_log">Log kopieren</string>
+    <string name="btn_export_log">Log für GitHub exportieren</string>
+    <string name="log_copied">Log in die Zwischenablage kopiert (%1$d KB).</string>
+    <string name="log_exported">Log für GitHub exportiert (%1$d KB).</string>
+    <string name="log_export_failed">Log-Export fehlgeschlagen: %1$s</string>
+    <string name="log_empty">Noch kein Runtime-Log vorhanden (Diagnose-Header &amp; logcat enthalten).</string>
     <string name="hint_path">Spieldaten-Ordner: %1$s</string>
     <string name="hint_controls">Unterstützt USB-, Bluetooth- und eingebaute Gamepads nativ über SDL2 GameController sowie optionale Touch-Steuerung.</string>
 
