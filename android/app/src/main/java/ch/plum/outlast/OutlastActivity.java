@@ -45,6 +45,8 @@ public class OutlastActivity extends SDLActivity {
 
     private int renderW = 1280;
     private int renderH = 720;
+    private String aspectMode = "auto";
+    private int layoutW = 0, layoutH = 0;
     private boolean skipMovies = false;
     private boolean showTouch = true;
     private boolean touchOverlayVisible = false;
@@ -83,25 +85,75 @@ public class OutlastActivity extends SDLActivity {
                 ? getIntent().getBooleanExtra(Launcher.PREF_TOUCH_OVERLAY, true)
                 : prefs.getBoolean(Launcher.PREF_TOUCH_OVERLAY, true);
 
-        if (resMode == 2) { renderW = 1920; renderH = 1080; }
-        else if (resMode == 1) { renderW = 1600; renderH = 900; }
-        else { renderW = 1280; renderH = 720; }
+        aspectMode = getIntent() != null && getIntent().hasExtra(Launcher.PREF_ASPECT_MODE)
+                ? getIntent().getStringExtra(Launcher.PREF_ASPECT_MODE)
+                : prefs.getString(Launcher.PREF_ASPECT_MODE, "auto");
+        if (aspectMode == null || aspectMode.isEmpty()) aspectMode = "auto";
+
+        android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
+        getWindowManager().getDefaultDisplay().getRealMetrics(dm);
+        int dispW = Math.max(dm.widthPixels, dm.heightPixels), dispH = Math.min(dm.widthPixels, dm.heightPixels);
+        if (dispW <= 0 || dispH <= 0) { dispW = 1280; dispH = 720; }
+        double targetAspect;
+        if ("4:3".equals(aspectMode)) targetAspect = 4.0 / 3.0;
+        else if ("16:10".equals(aspectMode)) targetAspect = 16.0 / 10.0;
+        else if ("16:9".equals(aspectMode)) targetAspect = 16.0 / 9.0;
+        else targetAspect = (double) dispW / (double) dispH;
+
+        int th;
+        if (resMode == 2) th = 1080;
+        else if (resMode == 1) th = 900;
+        else if (resMode == 3) th = dispH;
+        else if (resMode == 4) th = 540;
+        else th = 720;
+        renderW = Math.max(320, ((int) Math.round(th * targetAspect)) & ~1);
+        renderH = Math.max(240, th & ~1);
 
         super.onCreate(savedInstanceState);
 
         nativeSetAssetManager(getAssets());
         nativeSetenv("OL_WIDTH", String.valueOf(renderW));
         nativeSetenv("OL_HEIGHT", String.valueOf(renderH));
-        if (mSurface != null) {
-            Log.i("Outlast", "render surface " + renderW + "x" + renderH);
-            mSurface.setLayoutParams(new RelativeLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            mSurface.getHolder().setFixedSize(renderW, renderH);
+        if (mLayout != null) {
+            mLayout.setBackgroundColor(Color.BLACK);
+            mLayout.addOnLayoutChangeListener((v, l, t, r, bot, ol, ot, or, ob) -> {
+                int cw = r - l, ch = bot - t;
+                if (cw > 0 && ch > 0 && (cw != layoutW || ch != layoutH)) {
+                    layoutW = cw; layoutH = ch;
+                    applySurfaceLayout(cw, ch);
+                }
+            });
         }
+        applySurfaceLayout(dispW, dispH);
 
         if (showTouch) {
             installTouchOverlay();
         }
+    }
+
+    private void applySurfaceLayout(int cw, int ch) {
+        if (mSurface == null || renderW <= 0 || renderH <= 0) return;
+        RelativeLayout.LayoutParams lp;
+        if ("stretch".equals(aspectMode) || cw <= 0 || ch <= 0) {
+            lp = new RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        } else {
+            double target = (double) renderW / (double) renderH;
+            double screen = (double) cw / (double) ch;
+            int vw, vh;
+            if (Math.abs(target - screen) < 0.008) {
+                vw = cw; vh = ch;
+            } else if (screen > target) {
+                vh = ch; vw = Math.max(1, (int) Math.round(ch * target));
+            } else {
+                vw = cw; vh = Math.max(1, (int) Math.round(cw / target));
+            }
+            lp = new RelativeLayout.LayoutParams(vw, vh);
+        }
+        lp.addRule(RelativeLayout.CENTER_IN_PARENT, RelativeLayout.TRUE);
+        mSurface.setLayoutParams(lp);
+        mSurface.getHolder().setFixedSize(renderW, renderH);
+        Log.i("Outlast", "render surface " + renderW + "x" + renderH + " aspect=" + aspectMode
+                + " container=" + cw + "x" + ch + " view=" + lp.width + "x" + lp.height);
     }
 
     private void installTouchOverlay() {

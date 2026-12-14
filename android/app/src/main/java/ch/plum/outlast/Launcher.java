@@ -19,10 +19,12 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.CheckBox;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.RadioButton;
@@ -47,9 +49,14 @@ public class Launcher extends Activity {
     private static final int EXPORT_LOG = 2;
 
     static final String PREFS = "outlast";
-    static final String PREF_RES_MODE = "res_mode";           // 0 = 1280x720, 1 = 1600x900, 2 = 1920x1080
+    static final String PREF_RES_MODE = "res_mode";           // 0=720p, 1=900p, 2=1080p, 3=native, 4=540p
+    static final String PREF_ASPECT_MODE = "aspect_mode";     // auto | 4:3 | 16:10 | 16:9 | stretch
     static final String PREF_SKIP_MOVIES = "skip_movies";
     static final String PREF_TOUCH_OVERLAY = "touch_overlay";
+    private static final String[] ASPECT_MODES = { "auto", "4:3", "16:10", "16:9", "stretch" };
+    private static final int[] ASPECT_LABELS = {
+            R.string.aspect_auto, R.string.aspect_4_3, R.string.aspect_16_10, R.string.aspect_16_9, R.string.aspect_stretch
+    };
 
     private TextView status;
     private ProgressBar bar;
@@ -104,6 +111,20 @@ public class Launcher extends Activity {
         sub.setPadding(0, 0, 0, dp(14));
         col.addView(sub);
 
+        ImageView plumLogo = new ImageView(this);
+        plumLogo.setImageResource(R.drawable.plum_productions_logo);
+        plumLogo.setAdjustViewBounds(true);
+        plumLogo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        plumLogo.setContentDescription(getString(R.string.cd_plum_logo));
+        plumLogo.setOnClickListener(v -> {
+            try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/zwaetschge"))); }
+            catch (Exception ignored) { }
+        });
+        LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(180));
+        logoLp.gravity = Gravity.CENTER_HORIZONTAL;
+        logoLp.bottomMargin = dp(12);
+        col.addView(plumLogo, logoLp);
+
         status = new TextView(this);
         status.setTextColor(Color.rgb(225, 238, 228));
         status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
@@ -128,11 +149,11 @@ public class Launcher extends Activity {
         row.addView(importBtn);
         col.addView(row);
 
-        // --- Render Resolution ---
+        // --- Render Resolution & Aspect Ratio ---
         col.addView(sectionHeader(R.string.section_graphics));
         RadioGroup resGroup = new RadioGroup(this);
         resGroup.setOrientation(LinearLayout.VERTICAL);
-        int[] resLabels = { R.string.res_perf, R.string.res_std, R.string.res_high };
+        int[] resLabels = { R.string.res_perf, R.string.res_std, R.string.res_high, R.string.res_native, R.string.res_540p };
         int curMode = prefs.getInt(PREF_RES_MODE, 0);
         for (int i = 0; i < resLabels.length; i++) {
             RadioButton rb = new RadioButton(this);
@@ -142,10 +163,27 @@ public class Launcher extends Activity {
             rb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
             resGroup.addView(rb);
         }
-        resGroup.check(2000 + Math.max(0, Math.min(2, curMode)));
+        resGroup.check(2000 + Math.max(0, Math.min(resLabels.length - 1, curMode)));
         resGroup.setOnCheckedChangeListener((g, id) ->
-                prefs.edit().putInt(PREF_RES_MODE, Math.max(0, Math.min(2, id - 2000))).apply());
+                prefs.edit().putInt(PREF_RES_MODE, Math.max(0, Math.min(resLabels.length - 1, id - 2000))).apply());
         col.addView(resGroup);
+
+        Button aspectBtn = new Button(this);
+        Runnable refreshAspect = () -> {
+            String cur = prefs.getString(PREF_ASPECT_MODE, "auto");
+            int idx = 0;
+            for (int i = 0; i < ASPECT_MODES.length; i++) if (ASPECT_MODES[i].equals(cur)) { idx = i; break; }
+            aspectBtn.setText(getString(R.string.btn_aspect, getString(ASPECT_LABELS[idx])));
+        };
+        refreshAspect.run();
+        aspectBtn.setOnClickListener(v -> {
+            String cur = prefs.getString(PREF_ASPECT_MODE, "auto");
+            int idx = 0;
+            for (int i = 0; i < ASPECT_MODES.length; i++) if (ASPECT_MODES[i].equals(cur)) { idx = i; break; }
+            prefs.edit().putString(PREF_ASPECT_MODE, ASPECT_MODES[(idx + 1) % ASPECT_MODES.length]).apply();
+            refreshAspect.run();
+        });
+        col.addView(aspectBtn);
 
         // --- Options ---
         col.addView(sectionHeader(R.string.section_options));
@@ -511,6 +549,7 @@ public class Launcher extends Activity {
         SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         Intent i = new Intent(this, OutlastActivity.class);
         i.putExtra(PREF_RES_MODE, prefs.getInt(PREF_RES_MODE, 0));
+        i.putExtra(PREF_ASPECT_MODE, prefs.getString(PREF_ASPECT_MODE, "auto"));
         i.putExtra(PREF_SKIP_MOVIES, prefs.getBoolean(PREF_SKIP_MOVIES, false));
         i.putExtra(PREF_TOUCH_OVERLAY, prefs.getBoolean(PREF_TOUCH_OVERLAY, true));
         startActivity(i);

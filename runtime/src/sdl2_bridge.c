@@ -76,8 +76,35 @@ static void imp_SDL_GetPrefPath(SeCpu *c)
 }
 
 /* ---- Displays & Windowing ---- */
+static const int g_ol_std_modes[][2] = {
+    /* 4:3 */   {640,480},{720,540},{800,600},{960,720},{1024,768},{1200,900},{1280,960},{1440,1080},{1600,1200},
+    /* 16:10 */ {864,540},{1152,720},{1280,800},{1440,900},{1680,1050},{1920,1200},
+    /* 3:2 */   {810,540},{1080,720},{1350,900},{1620,1080},
+    /* 16:9 */  {960,540},{1280,720},{1600,900},{1920,1080},
+};
+static int ol_build_modes(int out[][2], int max_n)
+{
+    int n = 0;
+    const char *rw = getenv("OL_WIDTH"), *rh = getenv("OL_HEIGHT");
+    int ew = rw ? atoi(rw) : 0, eh = rh ? atoi(rh) : 0;
+    if (ew >= 320 && eh >= 200 && n < max_n) { out[n][0] = ew; out[n][1] = eh; n++; }
+    for (size_t i = 0; i < sizeof(g_ol_std_modes) / sizeof(g_ol_std_modes[0]) && n < max_n; i++) {
+        int w = g_ol_std_modes[i][0], h = g_ol_std_modes[i][1], dup = 0;
+        for (int k = 0; k < n; k++) if (out[k][0] == w && out[k][1] == h) { dup = 1; break; }
+        if (!dup) { out[n][0] = w; out[n][1] = h; n++; }
+    }
+    return n;
+}
 static void imp_SDL_GetNumVideoDisplays(SeCpu *c) { RET(SDL_GetNumVideoDisplays()); }
-static void imp_SDL_GetNumDisplayModes(SeCpu *c)  { RET(SDL_GetNumDisplayModes(AI(0))); }
+static void imp_SDL_GetNumDisplayModes(SeCpu *c)
+{
+#ifdef __ANDROID__
+    int modes[32][2];
+    RET(ol_build_modes(modes, 32));
+#else
+    RET(SDL_GetNumDisplayModes(AI(0)));
+#endif
+}
 
 static void clamp_mode_to_env(SDL_DisplayMode *m)
 {
@@ -90,11 +117,22 @@ static void clamp_mode_to_env(SDL_DisplayMode *m)
 static void imp_SDL_GetDisplayMode(SeCpu *c)
 {
     SDL_DisplayMode *m = (SDL_DisplayMode *)AP(2);
-    int r = SDL_GetDisplayMode(AI(0), AI(1), m);
 #ifdef __ANDROID__
-    if (r == 0) clamp_mode_to_env(m);
-#endif
+    int modes[32][2];
+    int n = ol_build_modes(modes, 32), idx = AI(1);
+    if (!m || idx < 0 || idx >= n) { RET(-1); return; }
+    if (SDL_GetCurrentDisplayMode(AI(0), m) != 0) {
+        memset(m, 0, sizeof(*m));
+        m->format = SDL_PIXELFORMAT_RGBA8888;
+        m->refresh_rate = 60;
+    }
+    m->w = modes[idx][0];
+    m->h = modes[idx][1];
+    RET(0);
+#else
+    int r = SDL_GetDisplayMode(AI(0), AI(1), m);
     RET(r);
+#endif
 }
 static void imp_SDL_GetCurrentDisplayMode(SeCpu *c)
 {
